@@ -13,6 +13,8 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](http://github.com/hhyo/archery/blob/master/LICENSE)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
 
+简体中文 | [English](README.en.md)
+
 [文档](https://archerydms.com/) | [FAQ](https://github.com/hhyo/archery/wiki/FAQ) | [Releases](https://github.com/hhyo/archery/releases/)
 
 ![](https://github.com/hhyo/Archery/wiki/images/dashboard.png)
@@ -40,7 +42,9 @@
 | OpenSearch | √ | ×  | √  | × | × | × | × | × | × | × |
 | Memcached  | √ | ×  | √  | × | × | × | × | × | × | × |
 | TDengine   | √ | √  | √  | × | × | × | √ | × | × | × |
-
+| MQTT       | √ | ×  | √  | × | × | × | × | × | × | × |
+| RabbitMQ   | × | ×  | √  | × | × | × | × | × | × | × |
+| IoTDB      | √ | √  | √  | × | × | × | × | × | × | × |
 
 
 快速开始
@@ -93,11 +97,14 @@ pytest -q sql common sql_api
 - Redis Connector [redis-py](https://github.com/andymccurdy/redis-py)
 - PostgreSQL Connector [psycopg2](https://github.com/psycopg/psycopg2)
 - Oracle Connector [cx_Oracle](https://github.com/oracle/python-cx_Oracle)
-- MongoDB Connector [pymongo](https://github.com/mongodb/mongo-python-driver)
+- MongoDB Connector [pymongo](https://github.com/mongodb/mongo-python-driver)（需要 MongoDB 4.4 或更高版本）
 - Phoenix Connector [phoenixdb](https://github.com/lalinsky/python-phoenixdb)
 - ODPS Connector [pyodps](https://github.com/aliyun/aliyun-odps-python-sdk)
 - ClickHouse Connector [clickhouse-driver](https://github.com/mymarilyn/clickhouse-driver)
 - TDengine Connector [tdengine-driver](https://github.com/taosdata/taos-connector-python)
+- MQTT Connector [paho-mqtt](https://github.com/eclipse/paho.mqtt.python)
+- RabbitMQ Connector [pika](https://github.com/pika/pika)
+- IoTDB Connector [apache-iotdb](https://github.com/apache/iotdb/tree/master/iotdb-client/client-py)
 - SQL解析/切分/类型判断 [sqlparse](https://github.com/andialbrecht/sqlparse)
 - MySQL Binlog解析/回滚 [python-mysql-replication](https://github.com/noplay/python-mysql-replication)
 - LDAP [django-auth-ldap](https://github.com/django-auth-ldap/django-auth-ldap)

@@ -8,6 +8,8 @@ import time
 import traceback
 import shlex
 
+from django.utils.translation import gettext as _
+
 import simplejson as json
 from django.conf import settings
 from django.contrib.auth.decorators import permission_required
@@ -69,7 +71,7 @@ def binlog_list(request):
     try:
         instance = Instance.objects.get(instance_name=instance_name)
     except Instance.DoesNotExist:
-        result = {"status": 1, "msg": "实例不存在", "data": []}
+        result = {"status": 1, "msg": _("实例不存在"), "data": []}
         return HttpResponse(json.dumps(result), content_type="application/json")
     query_engine = get_engine(instance=instance)
     query_result = query_engine.query("information_schema", "show binary logs;")
@@ -99,23 +101,24 @@ def del_binlog(request):
     try:
         instance = Instance.objects.get(id=instance_id)
     except Instance.DoesNotExist:
-        result = {"status": 1, "msg": "实例不存在", "data": []}
+        result = {"status": 1, "msg": _("实例不存在"), "data": []}
         return HttpResponse(json.dumps(result), content_type="application/json")
 
     if binlog:
         query_engine = get_engine(instance=instance)
-        binlog = query_engine.escape_string(binlog)
-        query_result = query_engine.query(sql=rf"purge master logs to '{binlog}';")
+        query_result = query_engine.query(
+            sql="purge master logs to %s;", parameters=(binlog,)
+        )
         if query_result.error is None:
-            result = {"status": 0, "msg": "清理成功", "data": ""}
+            result = {"status": 0, "msg": _("清理成功"), "data": ""}
         else:
             result = {
                 "status": 2,
-                "msg": f"清理失败,Error:{query_result.error}",
+                "msg": _("清理失败,Error:%(error)s") % {"error": query_result.error},
                 "data": "",
             }
     else:
-        result = {"status": 1, "msg": "Error:未选择binlog！", "data": ""}
+        result = {"status": 1, "msg": _("Error:未选择binlog！"), "data": ""}
     return HttpResponse(
         json.dumps(result, cls=ExtendJSONEncoder, bigint_as_string=True),
         content_type="application/json",
@@ -268,8 +271,8 @@ def my2sql(request):
         async_task(
             my2sql_file,
             args=args,
-            user=request.user,
-            hook=notify_for_my2sql,
+            user=request.user.username,
+            hook="sql.notify.notify_for_my2sql",
             timeout=-1,
             task_name=f"my2sql-{time.time()}",
         )
@@ -290,20 +293,38 @@ def my2sql_file(args, user):
     """
     my2sql = My2SQL()
     instance = args.pop("instance")
+
+    # 应该获取解密后的账号密码
+    username, password = instance.get_username_password()
+
     args.update(
         {
             "host": instance.host,
-            "user": instance.user,
-            "password": instance.password,
+            "user": username,
+            "password": password,
             "port": instance.port,
         }
     )
-    path = os.path.join(settings.BASE_DIR, "downloads/my2sql/")
+
+    # 每次生成唯一的目录，避免目录非空导致 my2sql 失败
+    dir_name = f"{instance.host}_{int(time.time())}"
+    path = os.path.join(settings.BASE_DIR, "downloads", "my2sql", dir_name)
     os.makedirs(path, exist_ok=True)
 
     # 参数转换
     args["output-dir"] = path
     cmd_args = my2sql.generate_args2cmd(args)
     # 使用output-dir参数执行命令保存sql
-    my2sql.execute_cmd(cmd_args)
+    p = my2sql.execute_cmd(cmd_args)
+    stdout, stderr = p.communicate()
+
+    if p.returncode != 0:
+        logger.error(f"my2sql_file execute failed, stderr: {stderr}, stdout: {stdout}")
+        raise RuntimeError(f"my2sql执行失败，错误信息: {stderr or stdout}")
+
+    # 如果执行成功，但目录下没有任何文件，可能是 my2sql 工具校验失败（比如参数错误、目录权限等）导致静默退出
+    if not os.listdir(path):
+        logger.error(f"my2sql_file output empty, stderr: {stderr}, stdout: {stdout}")
+        raise RuntimeError(f"my2sql执行成功但未生成文件，可能静默失败，输出: {stdout}")
+
     return user, path

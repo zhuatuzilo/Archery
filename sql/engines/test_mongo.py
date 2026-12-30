@@ -6,6 +6,7 @@ from unittest.mock import patch, MagicMock
 from bson.objectid import ObjectId
 from bson.int64 import Int64
 from bson.regex import Regex
+from bson.timestamp import Timestamp
 
 from sql.engines.mongo import MongoEngine, JsonDecoder, mongo_error
 from sql.engines.models import ResultSet
@@ -79,6 +80,23 @@ class TestJsonDecoder:
     def test_decode_empty_array(self):
         assert self.de.decode("[]") == []
 
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ('{\n    "id":1,\n    name:"ceshi",\n}', {"id": 1, "name": "ceshi"}),
+            ("[1,2,]", [1, 2]),
+            ("{'a':{'b':2,},'c':[1,{'d':3,},],}", {"a": {"b": 2}, "c": [1, {"d": 3}]}),
+        ],
+    )
+    def test_decode_trailing_comma(self, text, expected):
+        """尾随逗号不应丢弃已解析的内容"""
+        assert self.de.decode(text) == expected
+
+    @pytest.mark.parametrize("text", ["{,}", "[,]", "{'a':1,,}", "[1,,]"])
+    def test_decode_extra_comma(self, text):
+        with pytest.raises(Exception):
+            self.de.decode(text)
+
     def test_decode_none_when_empty_string(self):
         assert self.de.decode("") is None
 
@@ -106,6 +124,17 @@ class TestJsonDecoder:
     def test_decode_negative_number(self):
         val = self.de.decode("{'a':-10}")
         assert val["a"] == -10
+
+    def test_decode_regex_multiline(self):
+        val = self.de.decode(r"{'name':/archery/m}")
+        assert val["name"].flags & re.MULTILINE
+
+    def test_decode_number_decimal(self):
+        from bson.decimal128 import Decimal128
+
+        val = self.de.decode("{'price': NumberDecimal('1299.99')}")
+        assert isinstance(val["price"], Decimal128)
+        assert str(val["price"]) == "1299.99"
 
     def test_decode_regex_literal(self):
         val = self.de.decode(r"{'name':/archery.*/im}")
@@ -290,7 +319,37 @@ class TestExecuteShellSql:
         )
         assert success is True
         assert affected == 3
-        mock_coll.update_many.assert_called_once()
+        # multi 只用于选择方法，pymongo 不接受该参数
+        mock_coll.update_many.assert_called_once_with({"a": 1}, {"$set": {"b": 2}})
+
+    def test_update_with_multi_keeps_other_options(self, mongo_engine):
+        mock_coll = self._mock_collection(mongo_engine)
+        mock_coll.update_many.return_value = MagicMock(
+            acknowledged=True, matched_count=0, modified_count=0
+        )
+
+        success, _, _ = mongo_engine._execute_shell_sql(
+            "db.test.update({'a':1},{'$set':{'b':2}},{'upsert':true,'multi':true})",
+            "test_db",
+        )
+        assert success is True
+        mock_coll.update_many.assert_called_once_with(
+            {"a": 1}, {"$set": {"b": 2}}, upsert=True
+        )
+
+    def test_update_with_multi_false(self, mongo_engine):
+        mock_coll = self._mock_collection(mongo_engine)
+        mock_coll.update_one.return_value = MagicMock(
+            acknowledged=True, matched_count=1, modified_count=1
+        )
+
+        success, _, affected = mongo_engine._execute_shell_sql(
+            "db.test.update({'a':1},{'$set':{'b':2}},{'multi':false})", "test_db"
+        )
+        assert success is True
+        assert affected == 1
+        mock_coll.update_one.assert_called_once_with({"a": 1}, {"$set": {"b": 2}})
+        mock_coll.update_many.assert_not_called()
 
     def test_update_without_multi(self, mongo_engine):
         mock_coll = self._mock_collection(mongo_engine)
@@ -346,6 +405,18 @@ class TestExecuteShellSql:
         )
         assert success is True
         assert affected == 5
+
+    def test_deleteMany_trailing_comma_keeps_filter(self, mongo_engine):
+        mock_coll = self._mock_collection(mongo_engine)
+        mock_coll.delete_many.return_value = MagicMock(
+            acknowledged=True, deleted_count=1
+        )
+
+        success, _, _ = mongo_engine._execute_shell_sql(
+            "db.test.deleteMany({'a':1,})", "test_db"
+        )
+        assert success is True
+        mock_coll.delete_many.assert_called_once_with({"a": 1})
 
     def test_remove_justOne(self, mongo_engine):
         mock_coll = self._mock_collection(mongo_engine)
@@ -479,6 +550,23 @@ class TestExecuteShellSql:
         assert json.loads(result)["ok"] == 1
         mock_db.command.assert_called_once_with("convertToCapped", "test", size=1024)
         assert mock_conn.__getitem__.called
+
+    def test_convertToCapped_on_replica_set(self, mongo_engine):
+        """副本集的返回中带有无法序列化为 JSON 的 Timestamp"""
+        _, mock_db, _ = _mock_collection(mongo_engine)
+        cluster_time = Timestamp(1767225600, 1)
+        mock_db.command.return_value = {
+            "ok": 1.0,
+            "$clusterTime": {"clusterTime": cluster_time},
+            "operationTime": cluster_time,
+        }
+
+        success, result, affected = mongo_engine._execute_shell_sql(
+            "db.test.convertToCapped({'size':1024})", "test_db"
+        )
+        assert success is True
+        assert affected == 0
+        assert json.loads(result) == {"ok": 1}
 
     def test_convertToCapped_with_numeric_size(self, mongo_engine):
         _, mock_db, _ = _mock_collection(mongo_engine)
@@ -774,10 +862,10 @@ class TestExecuteCheck:
     ):
         mock_get_tables.return_value = MagicMock(rows=["test"])
         mock_sys_config.return_value.get.return_value = False
-        with pytest.raises(Exception, match="请以分号结尾"):
-            mongo_engine.execute_check(
-                db_name="test_db", sql="db.test.insertOne({'a':1})"
-            )
+        result = mongo_engine.execute_check(
+            db_name="test_db", sql="db.test.insertOne({'a':1})"
+        )
+        assert result.error_count == 0
 
     @patch("sql.engines.mongo.SysConfig")
     @patch.object(MongoEngine, "get_all_tables")
@@ -1265,6 +1353,20 @@ class TestQuery:
             filter={"a": 1}, projection={"name": 1}, sort=[("name", 1)], limit=5, skip=2
         )
         mongo_engine.close.assert_not_called()
+
+    def test_query_find_trailing_comma_keeps_filter(self, mongo_engine):
+        _, _, mock_coll = self._mock_query_collection(mongo_engine)
+        mock_coll.find.return_value = [{"id": 1, "name": "ceshi"}]
+
+        result = mongo_engine.query(
+            db_name="test_db",
+            sql='db.t1.find({\n    "id":1,\n    name:"ceshi",\n}, {name:1})',
+            limit_num=10,
+        )
+        assert result.error is None
+        mock_coll.find.assert_called_once_with(
+            filter={"id": 1, "name": "ceshi"}, projection={"name": 1}, limit=10
+        )
 
     def test_query_explain_filters_server_info_and_ok(self, mongo_engine):
         _, _, mock_coll = self._mock_query_collection(mongo_engine)
